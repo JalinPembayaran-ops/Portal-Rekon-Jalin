@@ -1605,12 +1605,12 @@ $(&#x27;dlBtn&#x27;).addEventListener(&#x27;click&#x27;,()=&gt;{if(state.outWb)X
           &lt;/svg&gt;
         &lt;/span&gt;
         &lt;div&gt;
-          &lt;div class=&quot;cap&quot;&gt;Upload ZIP Klaim&lt;/div&gt;
-          &lt;div class=&quot;name&quot; id=&quot;fileName&quot;&gt;Tarik file ZIP ke sini atau klik untuk memilih&lt;/div&gt;
+          &lt;div class=&quot;cap&quot;&gt;Upload ZIP/7Z Klaim&lt;/div&gt;
+          &lt;div class=&quot;name&quot; id=&quot;fileName&quot;&gt;Tarik file ZIP/7Z ke sini atau klik untuk memilih&lt;/div&gt;
           &lt;div class=&quot;sub&quot;&gt;Contoh: Pengajuan Klaim Jalin 03072026.zip &amp;middot; Klaim Refund (Adjustment Debet) - 24072026.zip&lt;/div&gt;
         &lt;/div&gt;
       &lt;/div&gt;
-      &lt;input type=&quot;file&quot; id=&quot;fileInput&quot; accept=&quot;.zip,application/zip&quot; hidden /&gt;
+      &lt;input type=&quot;file&quot; id=&quot;fileInput&quot; accept=&quot;.zip,.7z,application/zip,application/x-7z-compressed&quot; hidden /&gt;
     &lt;/label&gt;
     &lt;div class=&quot;toolbar&quot;&gt;
       &lt;button class=&quot;btn&quot; id=&quot;exportBtn&quot; disabled&gt;Export Template XLSX&lt;/button&gt;
@@ -2399,8 +2399,69 @@ function parseFormulir(wb, sourceName){
   };
 }
 
+const SEVENZIP_CDN = &#x27;https://cdn.jsdelivr.net/npm/7z-wasm@1.2.0/&#x27;;
+let sevenZipModulePromise = null;
+function loadSevenZipScript(){
+  return new Promise((resolve, reject) =&gt; {
+    if (typeof SevenZip !== &#x27;undefined&#x27;) { resolve(); return; }
+    const s = document.createElement(&#x27;script&#x27;);
+    s.src = SEVENZIP_CDN + &#x27;7zz.umd.js&#x27;;
+    s.onload = () =&gt; resolve();
+    s.onerror = () =&gt; reject(new Error(&#x27;Gagal memuat pustaka 7Z (mungkin tanpa internet).&#x27;));
+    document.head.appendChild(s);
+  });
+}
+function getSevenZip(){
+  if (!sevenZipModulePromise){
+    sevenZipModulePromise = loadSevenZipScript().then(() =&gt; SevenZip({
+      locateFile: (path) =&gt; SEVENZIP_CDN + path,
+    }));
+  }
+  return sevenZipModulePromise;
+}
+// Bungkus hasil ekstrak 7z jadi bentuk yang sama seperti JSZip ({files, file(name).async(type)})
+// supaya kode pemrosesan xlsx di bawah tidak perlu tahu bedanya ZIP vs 7Z.
+async function open7z(file){
+  const sevenZip = await getSevenZip();
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const tag = Date.now() + &#x27;_&#x27; + Math.random().toString(36).slice(2);
+  const inPath = &#x27;/in_&#x27; + tag + &#x27;.7z&#x27;;
+  const outDir = &#x27;/out_&#x27; + tag;
+  sevenZip.FS.writeFile(inPath, buf);
+  sevenZip.FS.mkdir(outDir);
+  const rc = sevenZip.callMain([&#x27;x&#x27;, inPath, &#x27;-o&#x27; + outDir, &#x27;-y&#x27;, &#x27;-bd&#x27;]);
+  if (rc !== 0) throw new Error(&#x27;Gagal mengekstrak file 7Z (kemungkinan file rusak atau butuh password).&#x27;);
+  const files = {};
+  (function walk(dir, prefix){
+    let list;
+    try { list = sevenZip.FS.readdir(dir); } catch(e){ return; }
+    for (const name of list){
+      if (name === &#x27;.&#x27; || name === &#x27;..&#x27;) continue;
+      const full = dir + &#x27;/&#x27; + name;
+      let st; try { st = sevenZip.FS.stat(full); } catch(e){ continue; }
+      const isDir = sevenZip.FS.isDir(st.mode);
+      const rel = prefix + name;
+      if (isDir) { files[rel + &#x27;/&#x27;] = {dir:true}; walk(full, rel + &#x27;/&#x27;); }
+      else { files[rel] = {dir:false, _full:full}; }
+    }
+  })(outDir, &#x27;&#x27;);
+  return {
+    files,
+    file(name){
+      const meta = files[name];
+      if (!meta || meta.dir) return null;
+      return { async(type){
+        const data = sevenZip.FS.readFile(meta._full);
+        if (type === &#x27;arraybuffer&#x27;) return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+        if (type === &#x27;string&#x27;) return new TextDecoder(&#x27;utf-8&#x27;).decode(data);
+        return data;
+      }};
+    }
+  };
+}
+
 async function extractFormulirFromZip(file){
-  const zip = await JSZip.loadAsync(file);
+  const zip = /\.7z$/i.test(file.name) ? await open7z(file) : await JSZip.loadAsync(file);
   const xlsx = Object.keys(zip.files).filter(name =&gt; {
     const base = name.split(&#x27;/&#x27;).pop();
     return !zip.files[name].dir &amp;&amp; /\.xlsx$/i.test(base) &amp;&amp; !/^~\$/.test(base);
@@ -2534,8 +2595,8 @@ async function exportTemplateXlsx(data){
 async function handleFile(file){
   hideAlert();
   if (!file) return;
-  if (!/\.zip$/i.test(file.name)) {
-    showAlert(&#x27;err&#x27;, &#x27;Hanya file ZIP yang didukung.&#x27;);
+  if (!/\.(zip|7z)$/i.test(file.name)) {
+    showAlert(&#x27;err&#x27;, &#x27;Hanya file ZIP atau 7Z yang didukung.&#x27;);
     return;
   }
 
@@ -2565,7 +2626,7 @@ function resetAll(){
   claimType = &#x27;IK&#x27;;
   renderSLA();
   $(&#x27;fileInput&#x27;).value = &#x27;&#x27;;
-  $(&#x27;fileName&#x27;).textContent = &#x27;Tarik file ZIP ke sini atau klik untuk memilih&#x27;;
+  $(&#x27;fileName&#x27;).textContent = &#x27;Tarik file ZIP/7Z ke sini atau klik untuk memilih&#x27;;
   $(&#x27;drop&#x27;).classList.remove(&#x27;filled&#x27;);
   $(&#x27;resultBox&#x27;).innerHTML = &#x27;&#x27;;
   $(&#x27;exportBtn&#x27;).disabled = true;
