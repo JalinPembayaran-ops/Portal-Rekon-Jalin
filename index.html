@@ -2004,7 +2004,7 @@ function renderSLA(footer){
 const CODE_MAP = {
   &#x27;00000000014&#x27;: &#x27;ALT&#x27;, &#x27;14&#x27;: &#x27;ALT&#x27;, &#x27;014&#x27;: &#x27;ALT&#x27;,
   &#x27;00000000535&#x27;: &#x27;ALT&#x27;, &#x27;535&#x27;: &#x27;ALT&#x27;,
-  &#x27;00000000451&#x27;: &#x27;BSI&#x27;, &#x27;451&#x27;: &#x27;BSI&#x27;,
+  &#x27;00000000451&#x27;: &#x27;BSM&#x27;, &#x27;451&#x27;: &#x27;BSM&#x27;,
   &#x27;00000000147&#x27;: &#x27;MUA&#x27;, &#x27;147&#x27;: &#x27;MUA&#x27;,
   &#x27;00000000117&#x27;: &#x27;SMT&#x27;, &#x27;117&#x27;: &#x27;SMT&#x27;,
   &#x27;00000000110&#x27;: &#x27;BJB&#x27;, &#x27;110&#x27;: &#x27;BJB&#x27;,
@@ -2309,7 +2309,7 @@ function fmtIssue(v){
 
 function txValues(tx){
   return [
-    Number(tx.no), tx.tanggal, tx.jam, tx.terminal, tx.reff, tx.trace, tx.kartu, tx.rekBenef,
+    tx.no, tx.tanggal, tx.jam, tx.terminal, tx.reff, tx.trace, tx.kartu, tx.rekBenef,
     tx.iss, tx.acq, tx.bnf, tx.rekAsal, amountNumber(tx.amount), tx.fee, tx.issue
   ];
 }
@@ -2370,7 +2370,9 @@ function parseFormulir(wb, sourceName){
 
   const footer = parseFooter(rows, footerStart);
   const transactions = rawRows.map((cells, idx) =&gt; ({
-    no: String(idx + 1),
+    // Kolom pertama formulir sumber adalah &quot;No Klaim&quot; (kode klaim asli, mis. KI26080500003),
+    // bukan nomor urut -- pakai apa adanya, baru fallback ke nomor urut kalau kosong.
+    no: cells[0] || String(idx + 1),
     tanggal: fmtDateTemplate(cells[1]),
     jam: fmtTimeTemplate(cells[2]),
     terminal: cells[3] || &#x27;&#x27;,
