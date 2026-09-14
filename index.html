@@ -1291,7 +1291,7 @@ $(&#x27;runBtn&#x27;).addEventListener(&#x27;click&#x27;,async()=&gt;{
       grossHak:gross[k].hak,grossKwj:gross[k].kwj,grossKwjOrig:gross[k].kwjOrig??gross[k].kwj
     })).sort((a,b)=&gt;(order[a.key]??9)-(order[b.key]??9));
     renderNetting(rows,debitSelisih,nettHakNew,selisih);
-    renderFinal(nettOrig,debitSelisih,nettHakNew,report);
+    renderFinal(nettOrig,debitSelisih,nettHakNew,selisih,report);
 
     $(&#x27;result&#x27;).scrollIntoView({behavior:&#x27;smooth&#x27;,block:&#x27;start&#x27;});
   }catch(e){showErr(e.message||String(e));}
@@ -1343,13 +1343,19 @@ function renderNetting(rows,debitSelisih={},nettHakNew,totalSelisih=0){
   $(&#x27;nettWrap&#x27;).style.display=&#x27;block&#x27;;
 }
 
-function renderFinal(nettOrig,debitSelisih={},nettHakNew,report={}){
+function renderFinal(nettOrig,debitSelisih={},nettHakNew,totalSelisih=0,report={}){
   const order=[[&#x27;artajasa&#x27;,&#x27;Artajasa&#x27;],[&#x27;rintis&#x27;,&#x27;Rintis&#x27;],[&#x27;alto&#x27;,&#x27;Alto&#x27;]];
   const body=order.map(([k,name])=&gt;{
-    const nomFee=debitSelisih[k]??0;
+    const nomFee=k===&#x27;alto&#x27;?totalSelisih:(debitSelisih[k]??0);
     const orig=nettOrig[k]??0;
-    const fin=k===&#x27;alto&#x27;?nettHakNew:Math.round((orig-nomFee)*100)/100;
-    const kwj=fin&lt;0;
+    const nettCalc=k===&#x27;alto&#x27;?nettHakNew:Math.round((orig-nomFee)*100)/100;
+    const kwj=nettCalc&lt;0;
+    const rep=report[k]||{};
+    const clrVal=reportPick(rep,kwj);
+    const adaSelisih=Math.round(Math.abs(nomFee)*100)!==0;
+    /* Tidak ada selisih (nom-fee) -&gt; pakai nominal Report clearing.
+       Ada selisih (nom-fee) -&gt; pakai Nett Hak/Kewajiban hasil koreksi. */
+    const fin=(!adaSelisih&amp;&amp;clrVal!=null)?(kwj?-Math.abs(clrVal):Math.abs(clrVal)):nettCalc;
     const pos=kwj?&#x27;Kewajiban&#x27;:&#x27;Hak&#x27;;
     const amt=kwj?Math.abs(fin):fin;
     const nettHakDisp=kwj?&#x27;-&#x27;:fmt(amt);
