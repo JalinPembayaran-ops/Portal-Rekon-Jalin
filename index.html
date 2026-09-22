@@ -1672,12 +1672,14 @@ $(&#x27;dlBtn&#x27;).addEventListener(&#x27;click&#x27;,()=&gt;{if(state.outWb)X
       &lt;div class=&quot;hol-list&quot; id=&quot;holList&quot;&gt;&lt;/div&gt;
 
       &lt;div class=&quot;hol-actions&quot;&gt;
+        &lt;button type=&quot;button&quot; class=&quot;hol-btn primary&quot; id=&quot;holAutoBtn&quot;&gt;Perbarui Otomatis&lt;/button&gt;
         &lt;button type=&quot;button&quot; class=&quot;hol-btn&quot; id=&quot;holSave&quot;&gt;Simpan&lt;/button&gt;
         &lt;button type=&quot;button&quot; class=&quot;hol-btn&quot; id=&quot;holReset&quot;&gt;Kembalikan ke Default (SKB)&lt;/button&gt;
         &lt;button type=&quot;button&quot; class=&quot;hol-btn&quot; id=&quot;holExport&quot;&gt;Export JSON&lt;/button&gt;
         &lt;button type=&quot;button&quot; class=&quot;hol-btn&quot; id=&quot;holImport&quot;&gt;Import JSON&lt;/button&gt;
         &lt;input type=&quot;file&quot; id=&quot;holFile&quot; accept=&quot;.json,application/json&quot; hidden&gt;
       &lt;/div&gt;
+      &lt;div class=&quot;sla-note&quot; id=&quot;holAutoNote&quot;&gt;&lt;/div&gt;
       &lt;div class=&quot;sla-note&quot; id=&quot;holNote&quot;&gt;&lt;/div&gt;
     &lt;/div&gt;
   &lt;/div&gt;
@@ -1699,7 +1701,8 @@ $(&#x27;dlBtn&#x27;).addEventListener(&#x27;click&#x27;,()=&gt;{if(state.outWb)X
 
 /* ================== SLA 4 HARI KERJA (KALENDER INDONESIA) ================== */
 /* Libur nasional + cuti bersama sesuai SKB 3 Menteri No.1497/2025, No.2/2025, No.5/2025.
-   Perbarui daftar ini setiap awal tahun sesuai SKB terbaru. */
+   Daftar ini hanya cadangan (offline / gagal fetch) -- sumber utamanya diambil
+   otomatis dari HOL_AUTO_URL, jadi tidak perlu lagi diperbarui manual tiap tahun. */
 const HOLIDAYS_DEFAULT = {
   &#x27;2026-01-01&#x27;: &#x27;Tahun Baru 2026 Masehi&#x27;,
   &#x27;2026-01-16&#x27;: &#x27;Isra Mikraj Nabi Muhammad SAW&#x27;,
@@ -1729,21 +1732,65 @@ const HOLIDAYS_DEFAULT = {
   &#x27;2027-01-01&#x27;: &#x27;Tahun Baru 2027 Masehi&#x27;
 };
 
-/* Daftar libur aktif = default SKB + perubahan manual pengguna */
+/* Daftar libur aktif = bawaan SKB + hasil update otomatis + perubahan manual.
+   Supaya update otomatis tidak menimpa hasil edit manual, perubahan pengguna
+   disimpan terpisah sebagai override (tambah / hapus). */
 let HOLIDAYS_ID = Object.assign({}, HOLIDAYS_DEFAULT);
-const HOL_STORAGE_KEY = &#x27;jalin_hari_libur_v1&#x27;;
+const HOL_STORAGE_KEY = &#x27;jalin_hari_libur_v2&#x27;;
+const HOL_STORAGE_KEY_V1 = &#x27;jalin_hari_libur_v1&#x27;;
+/* Sumber libur otomatis: kalender libur nasional + cuti bersama Indonesia,
+   diperbarui berkala oleh CI di repo sumber dan mengirim CORS header sehingga
+   bisa diambil langsung dari browser. */
+const HOL_AUTO_URL = &#x27;https://raw.githubusercontent.com/guangrei/APIHariLibur_V2/main/holidays.json&#x27;;
+const HOL_AUTO_MAX_AGE_MS = 24 * 60 * 60 * 1000;   /* cek paling sering sehari sekali */
+
+let holManualAdd = {};   /* tanggal yang ditambah / diubah manual */
+let holManualDel = {};   /* tanggal yang dihapus manual (menahan entri bawaan / otomatis) */
+let holAuto = {};        /* cache hasil update otomatis terakhir (dipakai saat offline) */
+let holAutoAt = null;    /* waktu update otomatis terakhir yang berhasil */
 
 function holStore(){
   try { return window.localStorage; } catch (e) { return null; }
 }
 
+function holCompose(){
+  const gabung = Object.assign({}, HOLIDAYS_DEFAULT, holAuto, holManualAdd);
+  Object.keys(holManualDel).forEach(k =&gt; { delete gabung[k]; });
+  HOLIDAYS_ID = gabung;
+}
+
+function holSumber(key){
+  if (key in holManualAdd) return &#x27;Manual&#x27;;
+  if (key in holAuto) return &#x27;Otomatis&#x27;;
+  return &#x27;Bawaan&#x27;;
+}
+
 function holLoad(){
   const st = holStore();
-  if (!st) return;
-  try {
-    const raw = st.getItem(HOL_STORAGE_KEY);
-    if (raw) HOLIDAYS_ID = JSON.parse(raw);
-  } catch (e) { /* abaikan */ }
+  if (st){
+    try {
+      const raw = st.getItem(HOL_STORAGE_KEY);
+      if (raw){
+        const obj = JSON.parse(raw) || {};
+        holManualAdd = obj.manualAdd || {};
+        holManualDel = obj.manualDel || {};
+        holAuto = obj.auto || {};
+        holAutoAt = obj.autoAt || null;
+      } else {
+        /* Migrasi format lama (satu map datar): selisihnya terhadap daftar bawaan
+           dianggap perubahan manual supaya penyesuaian pengguna tidak hilang. */
+        const lama = st.getItem(HOL_STORAGE_KEY_V1);
+        if (lama){
+          const old = JSON.parse(lama) || {};
+          Object.keys(old).forEach(k =&gt; {
+            if (HOLIDAYS_DEFAULT[k] !== old[k]) holManualAdd[k] = String(old[k] || &#x27;Hari Libur&#x27;);
+          });
+          Object.keys(HOLIDAYS_DEFAULT).forEach(k =&gt; { if (!(k in old)) holManualDel[k] = 1; });
+        }
+      }
+    } catch (e) { /* abaikan */ }
+  }
+  holCompose();
 }
 
 function holSave(silent){
@@ -1753,7 +1800,9 @@ function holSave(silent){
     return false;
   }
   try {
-    st.setItem(HOL_STORAGE_KEY, JSON.stringify(HOLIDAYS_ID));
+    st.setItem(HOL_STORAGE_KEY, JSON.stringify({
+      manualAdd: holManualAdd, manualDel: holManualDel, auto: holAuto, autoAt: holAutoAt
+    }));
     if (!silent) holMsg(&#x27;Daftar hari libur tersimpan di browser ini.&#x27;);
     return true;
   } catch (e) {
@@ -1766,6 +1815,58 @@ function holMsg(msgHtml, isErr){
   const box = $(&#x27;holNote&#x27;);
   if (!box) return;
   box.innerHTML = &#x27;&lt;span&#x27; + (isErr ? &#x27; style=&quot;color:#b91c1c&quot;&#x27; : &#x27;&#x27;) + &#x27;&gt;&#x27; + msgHtml + &#x27;&lt;/span&gt;&#x27;;
+}
+
+function holAutoInfo(extra){
+  const box = $(&#x27;holAutoNote&#x27;);
+  if (!box) return;
+  const jml = Object.keys(holAuto).length;
+  if (!jml){
+    box.textContent = &#x27;Update otomatis: belum ada data — sementara memakai daftar SKB bawaan.&#x27;;
+    return;
+  }
+  let kapan = &#x27;&#x27;;
+  const d = holAutoAt ? new Date(holAutoAt) : null;
+  if (d &amp;&amp; !isNaN(d.getTime())){
+    kapan = &#x27; · terakhir &#x27; + slaFmtShort(d) + &#x27; &#x27; +
+      String(d.getHours()).padStart(2, &#x27;0&#x27;) + &#x27;:&#x27; + String(d.getMinutes()).padStart(2, &#x27;0&#x27;);
+  }
+  box.textContent = &#x27;Update otomatis: &#x27; + jml + &#x27; tanggal (libur nasional + cuti bersama)&#x27; + kapan +
+    (extra ? &#x27; · &#x27; + extra : &#x27;&#x27;) + &#x27;.&#x27;;
+}
+
+async function holAutoFetch(paksa){
+  const adaCache = Object.keys(holAuto).length &gt; 0;
+  const umur = holAutoAt ? (Date.now() - new Date(holAutoAt).getTime()) : Infinity;
+  if (!paksa &amp;&amp; adaCache &amp;&amp; umur &lt; HOL_AUTO_MAX_AGE_MS){ holAutoInfo(); return false; }
+  if (paksa) holAutoInfo(&#x27;memeriksa…&#x27;);
+  try {
+    const res = await fetch(HOL_AUTO_URL, { cache: &#x27;no-store&#x27; });
+    if (!res.ok) throw new Error(&#x27;HTTP &#x27; + res.status);
+    const obj = await res.json();
+    const bersih = {};
+    Object.keys(obj || {}).forEach(k =&gt; {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(k)) return;   /* lewati entri meta, mis. &quot;info&quot; */
+      const v = obj[k];
+      const nama = (v &amp;&amp; typeof v === &#x27;object&#x27;) ? (v.summary || v.name || &#x27;&#x27;) : String(v || &#x27;&#x27;);
+      bersih[k] = trim(nama) || &#x27;Hari Libur&#x27;;
+    });
+    if (!Object.keys(bersih).length) throw new Error(&#x27;data kosong&#x27;);
+    holAuto = bersih;
+    holAutoAt = new Date().toISOString();
+    holSave(true);
+    holCompose();
+    holRender();
+    holAutoInfo();
+    renderSLA(currentData &amp;&amp; currentData.footer);
+    if (paksa) holMsg(&#x27;Hari libur diperbarui otomatis: &#x27; + Object.keys(bersih).length + &#x27; tanggal.&#x27;);
+    return true;
+  } catch (e) {
+    holAutoInfo(adaCache ? &#x27;gagal memeriksa, pakai data tersimpan&#x27; : &#x27;gagal memeriksa&#x27;);
+    if (paksa) holMsg(&#x27;Gagal memperbarui otomatis (&#x27; + esc(e.message || String(e)) +
+      &#x27;). Daftar tersimpan/bawaan tetap dipakai.&#x27;, true);
+    return false;
+  }
 }
 
 function holRender(){
@@ -1781,17 +1882,20 @@ function holRender(){
       return &#x27;&lt;tr&gt;&#x27; +
         &#x27;&lt;td&gt;&#x27; + esc(slaFmtLong(d)) + &#x27;&lt;/td&gt;&#x27; +
         &#x27;&lt;td&gt;&#x27; + esc(HOLIDAYS_ID[key]) + &#x27;&lt;/td&gt;&#x27; +
+        &#x27;&lt;td&gt;&#x27; + esc(holSumber(key)) + &#x27;&lt;/td&gt;&#x27; +
         &#x27;&lt;td class=&quot;act&quot;&gt;&lt;button type=&quot;button&quot; class=&quot;hol-del&quot; data-key=&quot;&#x27; + key + &#x27;&quot;&gt;Hapus&lt;/button&gt;&lt;/td&gt;&#x27; +
         &#x27;&lt;/tr&gt;&#x27;;
     }).join(&#x27;&#x27;);
-    box.innerHTML = &#x27;&lt;table&gt;&lt;thead&gt;&lt;tr&gt;&lt;th&gt;Tanggal&lt;/th&gt;&lt;th&gt;Keterangan&lt;/th&gt;&lt;th&gt;&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;&#x27; +
+    box.innerHTML = &#x27;&lt;table&gt;&lt;thead&gt;&lt;tr&gt;&lt;th&gt;Tanggal&lt;/th&gt;&lt;th&gt;Keterangan&lt;/th&gt;&lt;th&gt;Sumber&lt;/th&gt;&lt;th&gt;&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;&#x27; +
       &#x27;&lt;tbody&gt;&#x27; + rows + &#x27;&lt;/tbody&gt;&lt;/table&gt;&#x27;;
     box.querySelectorAll(&#x27;.hol-del&#x27;).forEach(btn =&gt; {
       btn.addEventListener(&#x27;click&#x27;, () =&gt; {
         const key = btn.dataset.key;
         const nama = HOLIDAYS_ID[key];
-        delete HOLIDAYS_ID[key];
+        delete holManualAdd[key];
+        holManualDel[key] = 1;
         holSave(true);
+        holCompose();
         holRender();
         renderSLA(currentData &amp;&amp; currentData.footer);
         holMsg(&#x27;Dihapus: &#x27; + esc(key) + &#x27; &amp;mdash; &#x27; + esc(nama) + &#x27;.&#x27;);
@@ -1810,8 +1914,10 @@ function holAddEntry(){
     return;
   }
   const sudahAda = !!HOLIDAYS_ID[key];
-  HOLIDAYS_ID[key] = nama;
+  holManualAdd[key] = nama;
+  delete holManualDel[key];
   holSave(true);
+  holCompose();
   holRender();
   renderSLA(currentData &amp;&amp; currentData.footer);
   $(&#x27;holName&#x27;).value = &#x27;&#x27;;
@@ -1822,16 +1928,20 @@ function holInit(){
   if (!$(&#x27;holPanel&#x27;)) return;
   holLoad();
   holRender();
+  holAutoInfo();
   $(&#x27;holToggle&#x27;).addEventListener(&#x27;click&#x27;, () =&gt; $(&#x27;holPanel&#x27;).classList.toggle(&#x27;hidden&#x27;));
   $(&#x27;holAdd&#x27;).addEventListener(&#x27;click&#x27;, holAddEntry);
   $(&#x27;holName&#x27;).addEventListener(&#x27;keydown&#x27;, e =&gt; { if (e.key === &#x27;Enter&#x27;) holAddEntry(); });
   $(&#x27;holSave&#x27;).addEventListener(&#x27;click&#x27;, () =&gt; holSave(false));
+  $(&#x27;holAutoBtn&#x27;).addEventListener(&#x27;click&#x27;, () =&gt; holAutoFetch(true));
   $(&#x27;holReset&#x27;).addEventListener(&#x27;click&#x27;, () =&gt; {
-    HOLIDAYS_ID = Object.assign({}, HOLIDAYS_DEFAULT);
+    holManualAdd = {};
+    holManualDel = {};
     holSave(true);
+    holCompose();
     holRender();
     renderSLA(currentData &amp;&amp; currentData.footer);
-    holMsg(&#x27;Daftar libur dikembalikan ke default SKB 3 Menteri.&#x27;);
+    holMsg(&#x27;Perubahan manual dihapus &amp;mdash; kembali ke daftar otomatis + SKB bawaan.&#x27;);
   });
   $(&#x27;holExport&#x27;).addEventListener(&#x27;click&#x27;, () =&gt; {
     const blob = new Blob([JSON.stringify(HOLIDAYS_ID, null, 2)], { type: &#x27;application/json&#x27; });
@@ -1852,8 +1962,15 @@ function holInit(){
         if (/^\d{4}-\d{2}-\d{2}$/.test(key)) bersih[key] = String(obj[key] || &#x27;Hari Libur&#x27;);
       });
       if (!Object.keys(bersih).length) throw new Error(&#x27;Tidak ada tanggal valid (format YYYY-MM-DD).&#x27;);
-      HOLIDAYS_ID = bersih;
+      /* Hasil import jadi daftar aktif apa adanya: simpan sebagai override manual
+         dan tahan entri bawaan/otomatis yang tidak ada di file. */
+      holManualAdd = bersih;
+      holManualDel = {};
+      Object.keys(Object.assign({}, HOLIDAYS_DEFAULT, holAuto)).forEach(k =&gt; {
+        if (!(k in bersih)) holManualDel[k] = 1;
+      });
       holSave(true);
+      holCompose();
       holRender();
       renderSLA(currentData &amp;&amp; currentData.footer);
       holMsg(&#x27;Berhasil import &#x27; + Object.keys(bersih).length + &#x27; tanggal libur.&#x27;);
@@ -1863,6 +1980,8 @@ function holInit(){
       e.target.value = &#x27;&#x27;;
     }
   });
+  /* Update otomatis dijalankan di belakang layar; kalau gagal, daftar tersimpan tetap dipakai. */
+  holAutoFetch(false);
 }
 
 const SLA_RULES = {
