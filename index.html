@@ -2953,7 +2953,7 @@ label.chk{font-size:12px;color:var(--mute);display:inline-flex;align-items:cente
     &lt;input type=&quot;checkbox&quot; id=&quot;fGroup&quot; checked&gt; Kelompokkan per produk
   &lt;/label&gt;
   &lt;label class=&quot;chk&quot; title=&quot;Untuk produk yang laporannya terpisah beberapa file per member, mis. ECP&quot;&gt;
-    &lt;input type=&quot;checkbox&quot; id=&quot;fMerge&quot;&gt; Jumlahkan file ganda (produk + kode CA sama)
+    &lt;input type=&quot;checkbox&quot; id=&quot;fMerge&quot;&gt; Jumlahkan file ganda (produk + kode CA sama) &amp;mdash; ECP selalu ditotal
   &lt;/label&gt;
 &lt;/div&gt;
 
@@ -3307,6 +3307,12 @@ function tglFromFile(f){
   return m?iso(m[1]):&#x27;&#x27;}
 function rowDedupKey(r){
   return r.produk===&#x27;QRCB&#x27;?r.produk+&#x27;|&#x27;+r.kode_ca:rowScopeKey(r)}
+/* Kunci saat memuat file. Laporan ECP dikirim dari 2 folder (Production &amp;
+   Staging) dengan nama file sama tapi nominal berbeda, jadi yang dibuang
+   hanya baris yang benar-benar identik (termasuk nominalnya); sisanya
+   dibiarkan hidup lalu dijumlahkan di applyMerge. */
+function rowKeepKey(r){
+  return r.produk===&#x27;ECP&#x27;?rowDataKey(r):rowDedupKey(r)}
 function qrcbCanonDate(rows){
   const q=rows.filter(r=&gt;r.produk===&#x27;QRCB&#x27;);
   const fromFile=q.map(r=&gt;tglFromFile(r.sumber)).filter(Boolean);
@@ -3432,7 +3438,7 @@ function ingestSheet(name,A){
   let r=pQrForm(A,name);
   if(!r.length)r=pXlsx(A,name);
   add(name,r)}
-function rowDataKey(r){return[r.produk,r.tanggal,r.kode_ca,
+function rowDataKey(r){return[r.produk,canonTgl(r.tanggal),r.kode_ca,
   r.kewajiban_gross,r.hak_gross,r.kewajiban_net,r.hak_net].join(&#x27;|&#x27;)}
 function rowScopeKey(r){return[r.produk,canonTgl(r.tanggal),r.kode_ca].join(&#x27;|&#x27;)}
 function add(name,r){
@@ -3440,8 +3446,8 @@ function add(name,r){
   while(FILES.some(f=&gt;f.n===key))key=name+&#x27; (&#x27;+(i++)+&#x27;)&#x27;;
   r.forEach(x=&gt;{x.sumber=key;x.tanggal=canonTgl(x.tanggal)});
   if(r.length){
-    const dup=new Set(r.map(rowDedupKey));
-    ROWS=ROWS.filter(x=&gt;!dup.has(rowDedupKey(x)))}
+    const dup=new Set(r.map(rowKeepKey));
+    ROWS=ROWS.filter(x=&gt;!dup.has(rowKeepKey(x)))}
   FILES.push({n:key,c:r.length});
   ROWS=ROWS.concat(r);
   refresh()}
@@ -3452,7 +3458,7 @@ function refresh(){
   normalizeQrcbDates();
   const best=new Map();
   ROWS.forEach(r=&gt;{
-    const k=rowDedupKey(r),prev=best.get(k);
+    const k=rowKeepKey(r),prev=best.get(k);
     if(!prev)best.set(k,r);
     else best.set(k,pickBestRow(prev,r))});
   if(best.size&lt;ROWS.length)ROWS=[...best.values()];
@@ -3486,18 +3492,20 @@ function padMissingCA(rows,scope){
       extra.push(mk({produk,tanggal,kode_ca:kode,nama_ca:nama,kg:0,hg:0,kn:0,hn:0},&#x27;—&#x27;))}}
   return rows.concat(extra)}
 function applyMerge(rows){
-  if(!fMerge.checked)return rows;
-  const g={},ord=[];
+  /* ECP selalu dijumlahkan (laporan Production + Staging), produk lain
+     hanya kalau &quot;Jumlahkan file ganda&quot; dicentang. */
+  const semua=fMerge.checked;
+  const gabung=r=&gt;semua||r.produk===&#x27;ECP&#x27;;
+  const g=new Map(),out=[];
   for(const r of rows){
-    const k=rowScopeKey(r);
-    if(!g[k]){g[k]=Object.assign({},r);g[k].sumber=[r.sumber];ord.push(k);continue}
-    const a=g[k];
+    if(!gabung(r)){out.push(r);continue}
+    const k=rowScopeKey(r),a=g.get(k);
+    if(!a){const c=Object.assign({},r);c.sumber=[r.sumber];g.set(k,c);out.push(c);continue}
     [&#x27;kewajiban_gross&#x27;,&#x27;hak_gross&#x27;,&#x27;kewajiban_net&#x27;,&#x27;hak_net&#x27;,&#x27;net&#x27;]
       .forEach(f=&gt;a[f]+=r[f]);
     a.sumber.push(r.sumber)}
-  return ord.map(k=&gt;{const a=g[k];
-    a.sumber=a.sumber.length&gt;1?a.sumber.length+&#x27; file&#x27;:a.sumber[0];
-    return a})}
+  g.forEach(a=&gt;{a.sumber=a.sumber.length&gt;1?a.sumber.length+&#x27; file&#x27;:a.sumber[0]});
+  return out}
 function filtered(){
   const p=fProduk.value,t=fTanggal.value,q=fCari.value.toLowerCase().trim(),po=fPosisi.value;
   let rows=ROWS.filter(r=&gt;{
